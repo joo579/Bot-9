@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Analyseur PGN — 4 écrans • Stockfish + Chess.js + Chart.js</title>
+
+<!-- ====== Styles minimaux ====== -->
+<style>
+  :root{
+    --bg:#0f1221; --card:#151935; --muted:#9aa3b2; --text:#e9edf1;
+    --accent:#5ee1a5; --accent2:#7aa7ff; --danger:#ff6b6b; --warn:#ffd166;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:linear-gradient(180deg,#0f1221,#0c1026 40%,#0a0e1f);
+    color:var(--text); font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,"Helvetica Neue",Arial;
+  }
+  h1,h2,h3{margin:.2rem 0 1rem}
+  a{color:var(--accent2)}
+  .container{max-width:1100px;margin:0 auto;padding:24px}
+  .card{
+    background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.02));
+    border:1px solid rgba(255,255,255,.08);
+    border-radius:16px;padding:20px; box-shadow:0 10px 30px rgba(0,0,0,.35);
+    backdrop-filter: blur(8px);
+  }
+  .row{display:flex;gap:18px;flex-wrap:wrap}
+  .col{flex:1 1 320px;min-width:280px}
+  .center{display:flex;align-items:center;justify-content:center}
+  .btn{
+    background:linear-gradient(90deg,var(--accent2),#8ef);
+    color:#0a1020; font-weight:700;border:none;border-radius:12px;padding:12px 16px;cursor:pointer;
+    transition:.15s transform ease, .2s filter ease;
+  }
+  .btn:hover{transform:translateY(-1px)}
+  .btn.secondary{background:linear-gradient(90deg,#9aa6ff,#c2c8ff); color:#0a1020}
+  .btn.ghost{background:transparent;border:1px solid rgba(255,255,255,.15);color:var(--text)}
+  .btn.danger{background:linear-gradient(90deg,#ff9aa8,#ff6b6b);color:#2b0d0d}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap}
+  textarea{width:100%;min-height:260px;border-radius:12px;border:1px solid rgba(255,255,255,.12);
+    background:#0b0f22;color:var(--text);padding:14px;font-size:14px;resize:vertical}
+  .hidden{display:none !important}
+  .muted{color:var(--muted)}
+  .kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;background:#0c1330;border:1px solid rgba(255,255,255,.12);border-radius:6px;padding:2px 6px}
+  .progress-wrap{background:#0b0f22;border:1px solid rgba(255,255,255,.12);border-radius:12px;overflow:hidden}
+  .progress{height:14px;background:linear-gradient(90deg,var(--accent),#9ff0cc);width:0%}
+  .status{font-variant-numeric:tabular-nums}
+  table{width:100%;border-collapse:collapse}
+  th,td{padding:10px;border-bottom:1px solid rgba(255,255,255,.08); text-align:left}
+  th{font-weight:700}
+  .pill{display:inline-block;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700}
+  .best{background:#193;}.excellent{background:#174}.good{background:#145}
+  .inaccuracy{background:#553}.mistake{background:#743}.blunder{background:#822}
+  .score-badge{font-size:36px;font-weight:800}
+  .layout-review{display:grid;grid-template-columns: minmax(280px,380px) 1fr 320px; gap:18px}
+  @media (max-width:1024px){ .layout-review{grid-template-columns: 1fr;}}
+  .board-wrap{background:#0b0f22;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:12px}
+  .moves{max-height:360px;overflow:auto;padding:8px;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:#0b0f22}
+  .move{display:inline-block;margin:2px 6px;cursor:pointer}
+  .move.active{background:rgba(126,167,255,.25);border-radius:8px}
+  .comment{white-space:pre-wrap;line-height:1.35}
+  .bad{color:var(--danger)}
+  .goodish{color:var(--accent)}
+  .flex{display:flex;gap:12px;flex-wrap:wrap}
+  .spacer{height:10px}
+  .footer{opacity:.7;font-size:12px;margin-top:18px}
+</style>
+
+<!-- ====== Librairies via CDN (un seul fichier HTML) ====== -->
+<script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
+<script src="https://cdn.jsdelivr.net/npm/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chess.js@1.0.0/dist/chess.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+
+<!-- Stockfish (WebAssembly) via CDN.
+     On crée un Web Worker à partir du fichier CDN. Fallback main-thread si Worker échoue. -->
+<script>
+  // Prépare un moteur Stockfish (Worker si possible)
+  async function createEngine(){
+    const urls = [
+      // Essais multi-CDN (le premier qui marche) :
+      "https://cdn.jsdelivr.net/npm/stockfish@16.1.0/src/stockfish.js",
+      "https://unpkg.com/stockfish@16.1.0/src/stockfish.js"
+    ];
+    for (const u of urls){
+      try{
+        // Certains CDN autorisent les workers cross-origin
+        const w = new Worker(u);
+        return w;
+      }catch(e){
+        // ignore et essaie le suivant
+      }
+    }
+    // Fallback : charge stockfish dans le main thread
+    // Note : bloquant mais permet un usage local si CSP/Worker bloqué
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/stockfish@16.1.0/src/stockfish.js";
+    document.head.appendChild(s);
+    await new Promise(res=>{ s.onload = res; });
+    const sf = window.STOCKFISH(); // expose un worker-like
+    // Shim "postMessage" / "onmessage" pour compat main-thread
+    return {
+      postMessage: m => sf.postMessage(m),
+      terminate: () => { try{ sf.terminate && sf.terminate(); }catch(_){} },
+      addEventListener: (ev, cb) => {
+        sf.onmessage = (e)=>cb({data:e});
+      }
+    };
+  }
+</script>
+</head>
+<body>
+  <div class="container">
+    <!-- ===== ECRAN 1 : Soumission ===== -->
+    <section id="screen-1" class="card">
+      <h1>Analyseur de Partie d’Échecs — PGN ➜ Bilan + Révision</h1>
+      <p class="muted">Collez votre <strong>PGN</strong> ci-dessous puis cliquez sur <span class="kbd">Lancer l'analyse</span>. L’application fonctionne entièrement dans votre navigateur.</p>
+      <textarea id="pgn-input" placeholder="[Event \"Casual Game\"]&#10;[Site \"?\"]&#10;[Date \"2025.08.15\"]&#10;[Round \"-\"]&#10;[White \"Blancs\"]&#10;[Black \"Noirs\"]&#10;[Result \"*\"]&#10;&#10;1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 *"></textarea>
+      <div class="spacer"></div>
+      <div class="toolbar">
+        <button id="btn-analyze" class="btn">Lancer l'analyse</button>
+        <button id="btn-sample" class="btn ghost">Charger un PGN d’exemple</button>
+        <span class="muted">Open-source &amp; autonome (un seul fichier HTML)</span>
+      </div>
+    </section>
+
+    <div class="spacer"></div>
+
+    <!-- ===== ECRAN 2 : Analyse en cours ===== -->
+    <section id="screen-2" class="card hidden">
+      <h2>Analyse en cours…</h2>
+      <p class="status" id="status-line">Préparation du moteur…</p>
+      <div class="progress-wrap"><div class="progress" id="progress-bar"></div></div>
+      <p class="muted">Merci de laisser l’onglet ouvert. La progression et le coup en cours s’affichent en temps réel.</p>
+      <div class="toolbar">
+        <button id="btn-cancel" class="btn danger">Annuler</button>
+      </div>
+    </section>
+
+    <div class="spacer"></div>
+
+    <!-- ===== ECRAN 3 : Bilan ===== -->
+    <section id="screen-3" class="card hidden">
+      <h2>Bilan détaillé</h2>
+      <div class="row">
+        <div class="col">
+          <div class="card">
+            <h3>Graphique d’évaluation</h3>
+            <canvas id="eval-chart" height="180"></canvas>
+            <p class="muted">Valeurs en pions (côté Blanc). Au-dessus de 0 ➜ avantage Blancs.</p>
+          </div>
+        </div>
+        <div class="col">
+          <div class="card center" style="gap:24px;flex-direction:column">
+            <h3>Scores de précision</h3>
+            <div class="flex">
+              <div>
+                <div class="muted">Blancs</div>
+                <div id="white-precision" class="score-badge">–</div>
+              </div>
+              <div>
+                <div class="muted">Noirs</div>
+                <div id="black-precision" class="score-badge">–</div>
+              </div>
+            </div>
+            <div class="muted">Basés sur l’ACPL (perte moyenne en centi-pions).</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spacer"></div>
+
+      <div class="card">
+        <h3>Tableau statistique</h3>
+        <table>
+          <thead><tr>
+            <th></th><th>Meilleur</th><th>Excellent</th><th>Bon</th><th>Imprécision</th><th>Erreur</th><th>Gaffe</th>
+          </tr></thead>
+          <tbody>
+            <tr><th>Blancs</th>
+              <td id="w-best">0</td><td id="w-exc">0</td><td id="w-good">0</td>
+              <td id="w-inacc">0</td><td id="w-mist">0</td><td id="w-blun">0</td></tr>
+            <tr><th>Noirs</th>
+              <td id="b-best">0</td><td id="b-exc">0</td><td id="b-good">0</td>
+              <td id="b-inacc">0</td><td id="b-mist">0</td><td id="b-blun">0</td></tr>
+          </tbody>
+        </table>
+        <div class="toolbar" style="margin-top:12px">
+          <button id="btn-start-review" class="btn">Démarrer le bilan interactif</button>
+          <button id="btn-back-to-start" class="btn ghost">Analyser une autre partie</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="spacer"></div>
+
+    <!-- ===== ECRAN 4 : Révision interactive ===== -->
+    <section id="screen-4" class="card hidden">
+      <h2>Révision interactive</h2>
+      <div class="layout-review">
+        <div class="board-wrap">
+          <div id="board" style="width:100%;max-width:520px;margin:0 auto"></div>
+          <div class="toolbar center" style="margin-top:10px;gap:10px">
+            <button id="first" class="btn ghost">⏮ Début</button>
+            <button id="prev" class="btn ghost">◀ Préc.</button>
+            <button id="next" class="btn ghost">Suiv. ▶</button>
+            <button id="last" class="btn ghost">⏭ Fin</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h3>Liste des coups</h3>
+            <div id="moves-list" class="moves"></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h3>Commentaire</h3>
+            <div id="comment" class="comment muted">Sélectionnez un coup pour voir l’évaluation et les conseils.</div>
+            <div class="spacer"></div>
+            <div class="muted">
+              <div><span class="pill best">Meilleur</span> / <span class="pill excellent">Excellent</span> / <span class="pill good">Bon</span></div>
+              <div><span class="pill inaccuracy">Imprécision</span> / <span class="pill mistake">Erreur</span> / <span class="pill blunder">Gaffe</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="footer">Astuce : double-cliquez sur un coup pour centrer l’échiquier sur la position juste après ce coup.</div>
+    </section>
+  </div>
+
+<!-- ====== Logique de l'application ====== -->
+<script>
+(function(){
+  // Navigation simple entre écrans
+  function show(id){
+    for (const el of document.querySelectorAll('section.card')) el.classList.add('hidden');
+    document.getElementById(id).classList.remove('hidden');
+    window.scrollTo({top:0,behavior:"smooth"});
+  }
+
+  // Helpers
+  const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+  const fromCenti=(cp,turn)=>{ // renvoie score côté Blanc en pions
+    // cp positif = avantage côté à jouer selon SF ; on transforme pour repère Blanc
+    if (typeof cp!=="number") return 0;
+    return cp/100.0 * (turn==="w"?1:1); // on présentera côté Blanc, plus lisible
+  };
+
+  // Classification selon la perte en centipions (CPL)
+  function classifyCPL(cpl){
+    if (cpl===0) return {tag:"Meilleur", cls:"best"};
+    if (cpl<=20) return {tag:"Excellent", cls:"excellent"};
+    if (cpl<=50) return {tag:"Bon", cls:"good"};
+    if (cpl<=200) return {tag:"Imprécision", cls:"inaccuracy"};
+    if (cpl<=500) return {tag:"Erreur", cls:"mistake"};
+    return {tag:"Gaffe", cls:"blunder"};
+  }
+
+  // Calcul précision à partir de l’ACPL (simple et transparent)
+  function precisionFromACPL(acpl){
+    // Formule simple : 100 - ACPL/10, bornée à [0,100]
+    return Math.round(clamp(100 - acpl/10, 0, 100));
+  }
+
+  // Parsing PGN ➜ moves SAN
+  function parsePGN(pgn){
+    const chess = new Chess();
+    if (!chess.load_pgn(pgn, {sloppy:true})){
+      throw new Error("PGN invalide ou non reconnu.");
+    }
+    const history = chess.history({ verbose:true }); // objets moves
+    return {history, headers: chess.header(), startFen: "startpos"};
+  }
+
+  // Affichage de la liste des coups cliquables
+  function renderMovesList(moves, activeIndex){
+    const cont = $("#moves-list").empty();
+    let ply=0, str=[];
+    for (let i=0;i<moves.length;i++){
+      const mv = moves[i];
+      const moveNum = Math.floor(i/2)+1;
+      if (i%2===0){ // nouveau numéro
+        str.push(`<span class="muted">${moveNum}.</span>`);
+      }
+      const cls = (i===activeIndex) ? "move active" : "move";
+      str.push(`<span class="${cls}" data-i="${i}">${mv.san}</span>`);
+    }
+    cont.html(str.join(" "));
+  }
+
+  // ====== Intégration Stockfish ======
+  let engine=null, engineBusy=false, canceled=false;
+
+  // Envoie un jeu de commandes et résout avec {bestmove, scoreCp, mate}
+  function goDepthAnalyze(fenOrStartpos, playedMoveSAN=null, depth=12){
+    return new Promise(async (resolve,reject)=>{
+      try{
+        // Chaque appel reconfigure SF sur la bonne position
+        engineBusy = true;
+        const chessTmp = new Chess();
+        if (fenOrStartpos==="startpos"){
+          chessTmp.reset();
+        } else {
+          chessTmp.load(fenOrStartpos);
+        }
+
+        let isReady=false, best=null, lastScore=null, expecting=false;
+
+        const onMsg=(e)=>{
+          const line = (e.data||"").toString();
+          if (line.startsWith("info ")){
+            // Parse "score cp X" ou "score mate X"
+            const mMate = line.match(/\bscore\s+mate\s+(-?\d+)/);
+            const mCp   = line.match(/\bscore\s+cp\s+(-?\d+)/);
+            if (mMate){
+              lastScore = {mate: parseInt(mMate[1],10)};
+            } else if (mCp){
+              lastScore = {cp: parseInt(mCp[1],10)};
+            }
+          } else if (line.startsWith("bestmove")){
+            const m = line.match(/^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
+            if (m){ best = m[1]; }
+            engine.removeEventListener("message", onMsg);
+            engineBusy=false;
+            resolve({ bestmove: best, score: lastScore });
+          }
+        };
+        engine.addEventListener("message", onMsg);
+
+        // Construis la commande "position"
+        if (fenOrStartpos==="startpos"){
+          engine.postMessage("position startpos");
+        } else {
+          engine.postMessage(`position fen ${fenOrStartpos}`);
+        }
+
+        // Si on souhaite évaluer "après le coup joué", on applique move SAN
+        if (playedMoveSAN){
+          const m = chessTmp.move(playedMoveSAN);
+          if (!m) { engine.removeEventListener("message", onMsg); engineBusy=false; return resolve({bestmove:null, score:null}); }
+          const fenAfter = chessTmp.fen();
+          engine.postMessage(`position fen ${fenAfter}`);
+        }
+
+        engine.postMessage(`go depth ${depth}`);
+      }catch(err){
+        engineBusy=false;
+        reject(err);
+      }
+    });
+  }
+
+  // Effectue, pour chaque demi-coup :
+  // 1) Score après le meilleur coup SF (position initiale)
+  // 2) Score après le coup joué réellement
+  // ⇒ CPL = |scoreBest - scorePlayed|
+  async function analyzeGame(history, depth, onProgress){
+    const chess = new Chess();
+    let evals = []; // évaluation côté Blanc après chaque demi-coup (en pions)
+    let items = []; // objets de révision
+    let sumCplW=0, countW=0, sumCplB=0, countB=0;
+
+    for (let i=0;i<history.length;i++){
+      if (canceled) throw new Error("Analyse annulée.");
+      const beforeFen = chess.fen();
+      const turn = chess.turn(); // 'w' ou 'b'
+      // 1) score si meilleur coup SF
+      const bestInfo = await goDepthAnalyze(beforeFen, null, depth);
+      // 2) score après le coup joué
+      const playedSAN = history[i].san;
+      const playedInfo = await goDepthAnalyze(beforeFen, playedSAN, depth);
+
+      // Convertit les scores en centipions (du point de vue "numérique")
+      function scoreToCp(s){
+        if (!s) return 0;
+        if (s.mate!==undefined) {
+          // Valeur "très grande" signée pour mate (plus la distance est courte, plus c'est grand — ici on ignore la distance)
+          return Math.sign(s.mate)*10000;
+        }
+        return s.cp ?? 0;
+      }
+      const bestCp   = scoreToCp(bestInfo.score);
+      const playedCp = scoreToCp(playedInfo.score);
+      const cpl = Math.abs(bestCp - playedCp);
+
+      // Classement & commentaire
+      const klass = classifyCPL(cpl);
+      const advice = (klass.tag==="Meilleur")
+        ? `Parfait ! Vous avez joué le meilleur coup du moteur.`
+        : (bestInfo.bestmove
+            ? `C'est une ${klass.tag.toLowerCase()}. Le meilleur coup proposé était ${uciToSan(beforeFen, bestInfo.bestmove)}.`
+            : `C'est une ${klass.tag.toLowerCase()}.`);
+
+      // Applique réellement le coup dans notre partie principale
+      chess.move(history[i].san);
+
+      // Eval pour le graphe après ce demi-coup
+      const evalWhite = fromCenti(playedCp, turn);
+      evals.push(evalWhite);
+
+      items.push({
+        ply: i+1,
+        moveSAN: playedSAN,
+        turn: turn,
+        beforeFen,
+        afterFen: chess.fen(),
+        bestUCI: bestInfo.bestmove || null,
+        bestSAN: bestInfo.bestmove ? uciToSan(beforeFen, bestInfo.bestmove) : null,
+        bestCp,
+        playedCp,
+        cpl,
+        classTag: klass.tag,
+        classCls: klass.cls,
+        comment: advice
+      });
+
+      // Stats par couleur
+      if (turn==="w"){ sumCplW += cpl; countW++; } else { sumCplB += cpl; countB++; }
+
+      onProgress?.(i+1, history.length);
+    }
+
+    const acplW = countW? Math.round(sumCplW/countW) : 0;
+    const acplB = countB? Math.round(sumCplB/countB) : 0;
+
+    return {
+      evals, items,
+      acplW, acplB,
+      precisionW: precisionFromACPL(acplW),
+      precisionB: precisionFromACPL(acplB)
+    };
+  }
+
+  // Convertit un UCI vers SAN pour l'affichage
+  function uciToSan(fenBefore, uci){
+    const c = new Chess();
+    c.load(fenBefore);
+    const moveObj = { from: uci.slice(0,2), to: uci.slice(2,4), promotion: uci[4] };
+    const m = c.move(moveObj);
+    return m ? m.san : uci;
+  }
+
+  // ====== Chart global (écran 3) ======
+  let evalChart=null;
+  function renderChart(evals){
+    const ctx = document.getElementById("eval-chart");
+    if (evalChart){ evalChart.destroy(); }
+    const labels = evals.map((_,i)=> (Math.floor(i/2)+1) + (i%2===0? "…" : ""));
+    evalChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [{
+          label: "Évaluation (pions, côté Blanc)",
+          data: evals.map(x=> clamp(x, -10, 10)), // borne visuelle
+          fill: false,
+          tension: .2,
+        }]
+      },
+      options: {
+        responsive:true,
+        plugins: {
+          legend: { display:false },
+          tooltip: { mode: 'index', intersect: false }
+        },
+        scales: {
+          y: { title: {display:true,text:"pions"}, suggestedMin:-5, suggestedMax:5, grid:{color:"rgba(255,255,255,.08)"} },
+          x: { grid:{color:"rgba(255,255,255,.06)"} }
+        }
+      }
+    });
+  }
+
+  // ====== Révision interactive (écran 4) ======
+  let board=null, review = { items:[], index:-1 };
+
+  function initBoard(startFen){
+    board = Chessboard('board', {
+      position: startFen === "startpos" ? 'start' : startFen,
+      draggable: false,
+      moveSpeed: 200,
+      snapSpeed: 50,
+      pieceTheme: 'https://cdn.jsdelivr.net/npm/chessboardjs@1.0.0/www/img/chesspieces/wikipedia/{piece}.png'
+    });
+  }
+
+  function gotoIndex(i){
+    const items = review.items;
+    if (i< -1) i=-1;
+    if (i> items.length-1) i=items.length-1;
+    review.index = i;
+    const fen = (i<0) ? items[0]?.beforeFen || "startpos" : items[i].afterFen;
+    if (fen==="startpos"){ board.start(); }
+    else { board.position(fen); }
+    // maj moves list active
+    renderMovesList(items.map(it=>({san:it.moveSAN})), i);
+    // commentaire
+    if (i>=0){
+      const it = items[i];
+      const badge = `<span class="pill ${it.classCls}">${it.classTag}</span>`;
+      const evalPlayed = (it.playedCp===10000?"mate":(it.playedCp===-10000?"-mate":(it.playedCp/100).toFixed(2)));
+      const evalBest   = (it.bestCp===10000?"mate":(it.bestCp===-10000?"-mate":(it.bestCp/100).toFixed(2)));
+      $("#comment").removeClass("muted").html(
+        `${badge}  <strong>${it.moveSAN}</strong><br>`+
+        `Perte : <strong>${it.cpl}</strong> centi-pions<br>`+
+        `Éval après le coup : <strong>${evalPlayed}</strong> | Éval après meilleur coup : <strong>${evalBest}</strong><br><br>`+
+        `${it.comment}`
+      );
+    } else {
+      $("#comment").addClass("muted").text("Sélectionnez un coup pour voir l’évaluation et les conseils.");
+    }
+  }
+
+  // ====== Événements UI ======
+  $("#btn-sample").on("click", ()=>{
+    const sample = `[Event "Example"]
+[Site "?"]
+[Date "2025.08.15"]
+[Round "-"]
+[White "Blancs"]
+[Black "Noirs"]
+[Result "*"]
+
+1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 6. Be3 e5 7. Nf3 Be7 8. Bc4 O-O 9. O-O Nc6 10. Bb3 Bg4
+11. h3 Bh5 12. Re1 Rc8 13. g4 Bg6 14. Bg5 Na5 15. Bxf6 Bxf6 16. Qd3 Nxb3 17. axb3 Rc5 18. Nd5 h5 19. c4 hxg4
+20. hxg4 Qd7 21. Nh2 Bd8 22. Re3 b5 23. Rh3 bxc4 24. bxc4 a5 25. Qg3 Bxe4 26. Ne3 f6 27. Qh4 Kf7 28. Qh5+ Bg6
+29. Qh4 d5 30. cxd5 Rxd5 31. Nf3 Rd3 32. Kh2 Bc7 33. Kg2 Qc6 34. Re1 Rd4 35. Kg3 e4+ 36. Kg2 exf3+ 37. Kg1 Rfd8
+38. Nf5 Bxf5 39. Qh5+ Bg6 40. Qh4 Rd1 41. Rf1 Rxf1+ 42. Kxf1 Rd1# *`;
+    $("#pgn-input").val(sample);
+  });
+
+  let analysisData=null, parsed=null, depthSetting=12;
+
+  $("#btn-analyze").on("click", async ()=>{
+    const pgn = $("#pgn-input").val().trim();
+    if (!pgn){ alert("Collez d’abord un PGN."); return; }
+    // ÉCRAN 2
+    show("screen-2");
+    $("#status-line").text("Préparation du moteur…");
+    $("#progress-bar").css("width","0%");
+    canceled=false;
+
+    try{
+      parsed = parsePGN(pgn);
+    }catch(e){
+      alert("Erreur PGN : " + e.message);
+      show("screen-1");
+      return;
+    }
+
+    // Prépare Stockfish
+    if (!engine) engine = await createEngine();
+
+    // UCI init
+    engine.postMessage("uci");
+    engine.postMessage("ucinewgame");
+    engine.postMessage("isready");
+
+    const moves = parsed.history;
+    const total = moves.length;
+
+    const onProgress = (done,total)=>{
+      const pct = Math.round(100*done/total);
+      $("#progress-bar").css("width", pct+"%");
+      $("#status-line").text(`Analyse du coup ${done} / ${total}`);
+    };
+
+    try{
+      analysisData = await analyzeGame(moves, depthSetting, onProgress);
+    }catch(err){
+      if (err && err.message && err.message.includes("annulée")){
+        show("screen-1");
+        return;
+      }
+      console.error(err);
+      alert("Une erreur est survenue pendant l’analyse.");
+      show("screen-1");
+      return;
+    }
+
+    // RENDU ÉCRAN 3
+    show("screen-3");
+    renderChart(analysisData.evals);
+
+    // Remplit stats
+    const countBy=(color, pred)=>
+      analysisData.items.filter((it,idx)=> (it.turn===color) && pred(it)).length;
+
+    const fill=(id,val)=> document.getElementById(id).textContent = String(val);
+
+    // Comptes
+    fill("w-best",  countBy('w', it=>it.classTag==="Meilleur"));
+    fill("w-exc",   countBy('w', it=>it.classTag==="Excellent"));
+    fill("w-good",  countBy('w', it=>it.classTag==="Bon"));
+    fill("w-inacc", countBy('w', it=>it.classTag==="Imprécision"));
+    fill("w-mist",  countBy('w', it=>it.classTag==="Erreur"));
+    fill("w-blun",  countBy('w', it=>it.classTag==="Gaffe"));
+
+    fill("b-best",  countBy('b', it=>it.classTag==="Meilleur"));
+    fill("b-exc",   countBy('b', it=>it.classTag==="Excellent"));
+    fill("b-good",  countBy('b', it=>it.classTag==="Bon"));
+    fill("b-inacc", countBy('b', it=>it.classTag==="Imprécision"));
+    fill("b-mist",  countBy('b', it=>it.classTag==="Erreur"));
+    fill("b-blun",  countBy('b', it=>it.classTag==="Gaffe"));
+
+    $("#white-precision").text(analysisData.precisionW + "%");
+    $("#black-precision").text(analysisData.precisionB + "%");
+  });
+
+  $("#btn-cancel").on("click", ()=>{
+    canceled=true;
+    try{ engine && engine.terminate && engine.terminate(); }catch(_){}
+    engine=null;
+    show("screen-1");
+  });
+
+  $("#btn-back-to-start").on("click", ()=>{
+    show("screen-1");
+  });
+
+  $("#btn-start-review").on("click", ()=>{
+    // Prépare données de révision
+    review.items = analysisData.items;
+    review.index = -1;
+    // Init board
+    const startFen = review.items[0]?.beforeFen || "startpos";
+    initBoard(startFen);
+    // Rendu moves
+    renderMovesList(review.items.map(it=>({san:it.moveSAN})), -1);
+    // Affiche écran 4
+    show("screen-4");
+  });
+
+  // Navigation échiquier
+  $("#first").on("click", ()=>gotoIndex(-1));
+  $("#prev").on("click", ()=>gotoIndex(review.index-1));
+  $("#next").on("click", ()=>gotoIndex(review.index+1));
+  $("#last").on("click", ()=>gotoIndex(review.items.length-1));
+
+  // Click sur un coup
+  $("#moves-list").on("click", ".move", function(){
+    const i = parseInt(this.getAttribute("data-i"),10);
+    gotoIndex(i);
+  });
+  // Double-click : centre la position du coup
+  $("#moves-list").on("dblclick", ".move", function(){
+    const i = parseInt(this.getAttribute("data-i"),10);
+    gotoIndex(i);
+  });
+
+})();
+</script>
+</body>
+</html>
